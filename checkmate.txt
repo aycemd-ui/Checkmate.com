@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Checkmate.com</title>
+  <style>
+    body { font-family: Arial, sans-serif; text-align: center; background: #f0f0f0; }
+    #board { width: 400px; margin: 20px auto; }
+    #history { width: 400px; margin: 20px auto; background: #fff; padding: 10px; border: 1px solid #ccc; text-align: left; }
+    button, select { margin: 5px; padding: 10px; }
+    .clock { font-size: 18px; margin: 10px; }
+    .blunder { color: red; }
+    .mistake { color: orange; }
+    .good { color: green; }
+    .excellent { color: blue; }
+    .brilliant { color: purple; font-weight: bold; }
+  </style>
+  <!-- Chessboard.js and Chess.js -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/chessboard-js/1.0.0/chessboard-1.0.0.min.css">
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.13.4/chess.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/chessboard-js/1.0.0/chessboard-1.0.0.min.js"></script>
+</head>
+<body>
+  <h1>Welcome to Checkmate.com</h1>
+  <div id="board"></div>
+  <div>
+    <button onclick="startSelfPlay()">Self Play</button>
+    <button onclick="startAI()">Play vs AI</button>
+    <button onclick="resetGame()">Reset</button>
+    <label for="elo">AI Strength:</label>
+    <select id="elo" onchange="setAISkill()">
+      <option value="1">Beginner</option>
+      <option value="5">Intermediate</option>
+      <option value="10">Advanced</option>
+      <option value="15">Expert</option>
+      <option value="20">Master</option>
+    </select>
+  </div>
+  <p id="status"></p>
+
+  <div class="clock">White: <span id="whiteClock">300</span>s</div>
+  <div class="clock">Black: <span id="blackClock">300</span>s</div>
+
+  <div id="history">
+    <h3>Move History</h3>
+    <ul id="moves"></ul>
+  </div>
+
+  <!-- Stockfish AI -->
+  <script src="https://cdn.jsdelivr.net/npm/stockfish@11.0.0/src/stockfish.js"></script>
+
+  <script>
+    let board, game, mode = "self", stockfish, aiSkill = 5;
+    let lastMoveTime = Date.now();
+    let whiteTime = 300, blackTime = 300;
+    let timerInterval;
+    let currentTurn = 'w';
+    let lastEval = 0;
+
+    function initBoard() {
+      game = new Chess();
+      board = Chessboard('board', {
+        draggable: true,
+        position: 'start',
+        onDrop: onDrop
+      });
+      document.getElementById("status").textContent = "Choose a mode!";
+      document.getElementById("moves").innerHTML = "";
+      resetClocks();
+    }
+
+    function onDrop(source, target) {
+      let move = game.move({ from: source, to: target, promotion: 'q' });
+      if (move === null) return 'snapback';
+
+      let now = Date.now();
+      let duration = ((now - lastMoveTime) / 1000).toFixed(1);
+      lastMoveTime = now;
+
+      evaluateMove(move.san, duration);
+
+      updateStatus();
+
+      if (mode === "ai" && game.turn() === 'b') {
+        setTimeout(makeAIMove, 250);
+      }
+    }
+
+    function updateStatus() {
+      if (game.in_checkmate()) {
+        document.getElementById("status").textContent = "Checkmate!";
+        clearInterval(timerInterval);
+      } else if (game.in_draw()) {
+        document.getElementById("status").textContent = "Draw!";
+        clearInterval(timerInterval);
+      } else {
+        document.getElementById("status").textContent = "Turn: " + (game.turn() === 'w' ? "White" : "Black");
+        currentTurn = game.turn();
+      }
+    }
+
+    function evaluateMove(move, timeTaken) {
+      stockfish.postMessage("position fen " + game.fen());
+      stockfish.postMessage("go depth 10");
+      stockfish.onmessage = function(event) {
+        if (typeof event === "string" && event.includes("score cp")) {
+          let parts = event.split(" ");
+          let idx = parts.indexOf("cp");
+          if (idx !== -1) {
+            let evalScore = parseInt(parts[idx+1]);
+            let diff = evalScore - lastEval;
+            lastEval = evalScore;
+            let quality = classifyMove(diff);
+            logMove(move, timeTaken, quality);
+          }
+        }
+      };
+    }
+
+    function classifyMove(diff) {
+      if (diff < -200) return { text: "Blunder", class: "blunder", symbol: "❌" };
+      if (diff < -100) return { text: "Mistake", class: "mistake", symbol: "⚠️" };
+      if (diff < -50) return { text: "Inaccuracy", class: "mistake", symbol: "❓" };
+      if (diff < 50) return { text: "Good", class: "good", symbol: "✔️" };
+      if (diff < 150) return { text: "Excellent", class: "excellent", symbol: "🌟" };
+      return { text: "Brilliant", class: "brilliant", symbol: "💎" };
+    }
+
+    function logMove(move, timeTaken, quality) {
+      let li = document.createElement("li");
+      li.innerHTML = move + " (" + timeTaken + "s) " +
+        "<span class='" + quality.class + "'>" + quality.symbol + " " + quality.text + "</span>";
+      document.getElementById("moves").appendChild(li);
+    }
+
+    function startSelfPlay() {
+      mode = "self";
+      resetGame();
+      document.getElementById("status").textContent = "Self-play mode: You control both sides.";
+    }
+
+    function startAI() {
+      mode = "ai";
+      resetGame();
+      document.getElementById("status").textContent = "AI mode: You are White, Stockfish is Black.";
+      stockfish = Stockfish();
+      setAISkill();
+    }
+
+    function makeAIMove() {
+      stockfish.postMessage("position fen " + game.fen());
+      stockfish.postMessage("go depth " + aiSkill);
+      stockfish.onmessage = function(event) {
+        if (typeof event === "string" && event.startsWith("bestmove")) {
+          let move = event.split(" ")[1];
+          let now = Date.now();
+          let duration = ((now - lastMoveTime) / 1000).toFixed(1);
+          lastMoveTime = now;
+
+          game.move(move, { sloppy: true });
+          board.position(game.fen());
+          evaluateMove(move, duration);
+          updateStatus();
+        }
+      };
+    }
+
+    function setAISkill() {
+      aiSkill = parseInt(document.getElementById("elo").value);
+    }
+
+    function resetGame() {
+      game.reset();
+      board.start();
+      document.getElementById("moves").innerHTML = "";
+      lastMoveTime = Date.now();
+      resetClocks();
+      updateStatus();
+    }
+
+    function resetClocks() {
+      whiteTime = 300; blackTime = 300;
+      document.getElementById("whiteClock").textContent = whiteTime;
+      document.getElementById("blackClock").textContent = blackTime;
+      clearInterval(timerInterval);
+      timerInterval = setInterval(updateClocks, 1000);
+    }
+
+    function updateClocks() {
+      if (currentTurn === 'w') {
+        whiteTime--;
+        document.getElementById("whiteClock").textContent = whiteTime;
+        if (whiteTime <= 0) { clearInterval(timerInterval); alert("White ran out of time!"); }
+      } else {
+        blackTime--;
+        document.getElementById("blackClock").textContent = blackTime;
+        if (blackTime <= 0) { clearInterval(timerInterval); alert("Black ran out of time!"); }
+      }
+    }
+
+    initBoard();
+  </script>
+</body>
+</html>
